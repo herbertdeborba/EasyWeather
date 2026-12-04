@@ -24,6 +24,8 @@ from datetime import datetime
 from urllib.request import urlopen, Request
 from urllib.parse import quote
 import webbrowser
+import threading
+import queue
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -248,6 +250,11 @@ class EasyWeatherApp:
         self.history = load_history()
         self.last_city = load_last_searched()  # preserved across failed searches
 
+        # Background-fetch infrastructure
+        self._queue = queue.Queue()
+        self._request_id = 0
+        self._poller_active = False
+
         self._build_style()
         self._build_ui()
         self._bind_events()
@@ -369,8 +376,8 @@ class EasyWeatherApp:
         self.entry = ttk.Entry(sf, width=36, font=("Segoe UI", 11))
         self.entry.grid(row=0, column=1, sticky="w")
 
-        ttk.Button(sf, text="Search", command=self.do_search, width=10) \
-            .grid(row=0, column=2, padx=(10, 0))
+        self.btn_search = ttk.Button(sf, text="Search", command=self.do_search, width=10)
+        self.btn_search.grid(row=0, column=2, padx=(10, 0))
 
         # Model selector dropdown
         self.model = load_last_model() or DEFAULT_MODEL
@@ -390,37 +397,67 @@ class EasyWeatherApp:
         self.hist_frame.grid(row=1, column=0, sticky="ew")
         self._render_history()
 
-        # --- Table area ---
+        # --- Table area (two Treeviews: frozen param column + scrollable time columns) ---
         tbl_frame = ttk.Frame(self.root, style="Search.TFrame")
         tbl_frame.grid(row=2, column=0, sticky="nsew", padx=10, pady=5)
         tbl_frame.grid_rowconfigure(0, weight=1)
-        tbl_frame.grid_columnconfigure(0, weight=1)
+        tbl_frame.grid_columnconfigure(1, weight=1)  # right side grows
 
-        self.tree = ttk.Treeview(tbl_frame, show="headings")
-        self.results = tk.Canvas(self.tree, background=CELL_BG,
-                                 borderwidth=0, highlightthickness=0)
         self.results_font = font.Font(root=self.root, family="Consolas", size=9)
         self._results_redraw_pending = False
 
-        # ttk.Scrollbar follows the app theme; the classic tk.Scrollbar is
-        # drawn natively on Windows and ignores color options.
-        self.hscroll = ttk.Scrollbar(
-            tbl_frame, orient="horizontal", command=self._scroll_table_x)
-        vs = ttk.Scrollbar(tbl_frame, orient="vertical", command=self.tree.yview)
-        self.tree.configure(xscrollcommand=lambda first, last:
-                            self._sync_results_x(self.hscroll, first, last),
-                            yscrollcommand=lambda first, last:
-                            self._sync_results_y(vs, first, last))
+        # -- Left frame: frozen parameter column --
+        left_frame = ttk.Frame(tbl_frame, style="Search.TFrame")
+        left_frame.grid(row=0, column=0, sticky="nsew")
+        left_frame.grid_rowconfigure(0, weight=1)
+        left_frame.grid_columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(left_frame, show="headings", columns=("param",))
+        self.tree.column("param", width=140, minwidth=110, anchor="w",
+                         stretch=False)
+        self.left_results = tk.Canvas(left_frame, background=CELL_BG,
+                                      borderwidth=0, highlightthickness=0)
 
         self.tree.grid(row=0, column=0, sticky="nsew")
-        vs.grid(row=0, column=1, sticky="ns")
+
+        # -- Right frame: scrollable time columns --
+        right_frame = ttk.Frame(tbl_frame, style="Search.TFrame")
+        right_frame.grid(row=0, column=1, sticky="nsew")
+        right_frame.grid_rowconfigure(0, weight=1)
+        right_frame.grid_columnconfigure(0, weight=1)
+
+        self.right_tree = ttk.Treeview(right_frame, show="headings")
+        self.results = tk.Canvas(right_frame, background=CELL_BG,
+                                 borderwidth=0, highlightthickness=0)
+
+        # ttScrollbars — vertical is shared (syncs both trees), horizontal is right-only.
+        # Scrollbars live in right_frame so they track its bounds.
+        self.hscroll = ttk.Scrollbar(
+            right_frame, orient="horizontal", command=self._scroll_table_x)
+        vs = ttk.Scrollbar(right_frame, orient="vertical",
+                           command=self._sync_scroll_y)
+
+        self.right_tree.configure(
+            xscrollcommand=lambda first, last:
+                self._sync_results_x(self.hscroll, first, last),
+            yscrollcommand=lambda first, last:
+                self._sync_results_y(vs, first, last))
+
+        self.right_tree.grid(row=0, column=0, sticky="nsew")
+        vs.grid(row=0, column=1, sticky="nsew")
         self.hscroll.grid(row=1, column=0, sticky="ew")
 
-        self.tree.bind("<Double-1>", self.on_double_click)
-        self.tree.bind("<MouseWheel>", self._results_wheel)
+        # -- Bindings (left tree: selection sync only) --
         self.tree.bind("<Configure>", self._schedule_results_redraw)
         self.tree.bind("<ButtonRelease-1>", self._schedule_results_redraw, add="+")
-        self.tree.bind("<<TreeviewSelect>>", self._schedule_results_redraw)
+        self.tree.bind("<<TreeviewSelect>>", self._on_left_select)
+
+        # -- Bindings (right tree: full interaction) --
+        self.right_tree.bind("<Double-1>", self.on_double_click)
+        self.right_tree.bind("<MouseWheel>", self._results_wheel)
+        self.right_tree.bind("<Configure>", self._schedule_results_redraw)
+        self.right_tree.bind("<ButtonRelease-1>", self._schedule_results_redraw, add="+")
+        self.right_tree.bind("<<TreeviewSelect>>", self._on_right_select)
         self.results.bind("<ButtonPress-1>", self._results_press)
         self.results.bind("<B1-Motion>", self._results_motion)
         self.results.bind("<ButtonRelease-1>", self._results_release)
@@ -466,30 +503,88 @@ class EasyWeatherApp:
                 model_key = k
                 break
 
-        self.lbl_model_link.configure(
-            text=f"🌐 {OPEN_METEO_URL} (Model: {model_display_name(model_key)})"
-        )
+        # Bump request id so older in-flight results are discarded
+        self._request_id += 1
+        req_id = self._request_id
+
+        # Disable button and show searching status
+        self.btn_search.configure(state="disabled")
         self._status_msg(f"Searching for '{city}' …")
         self.root.update_idletasks()
 
+        # Start worker thread
+        t = threading.Thread(
+            target=self._fetch_worker, args=(req_id, city, model_key),
+            daemon=True
+        )
+        t.start()
+
+        # Activate single poller if not already running
+        if not self._poller_active:
+            self._poller_active = True
+            self._poll_queue()
+
+    # -- background fetch -------------------------------------------------
+    def _fetch_worker(self, req_id, city, model_key):
+        """Run fetch_forecast in a thread and deliver the outcome on the queue."""
         try:
-            loc_str, hours, coordinates = fetch_forecast(city, model=model_key)
+            result = fetch_forecast(city, model=model_key)
+            self._queue.put((req_id, result))
+        except Exception as exc:
+            self._queue.put((req_id, exc))
+
+    def _poll_queue(self):
+        """Drain queued results; keep polling while a fetch is in-flight."""
+        while True:
+            try:
+                req_id, payload = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._deliver_result(req_id, payload)
+
+        # Keep polling only if a fetch is still in-flight
+        if self._poller_active:
+            self.root.after(100, self._poll_queue)
+
+    def _deliver_result(self, req_id, payload):
+        """Apply a fetch result or show an error (UI-thread safe)."""
+        # Discard stale results from superseded searches
+        if req_id != self._request_id:
+            return
+
+        # This is the result for the current request — stop the poller
+        self._poller_active = False
+        self.btn_search.configure(state="normal")
+
+        if isinstance(payload, Exception):
+            if isinstance(payload, ValueError):
+                messagebox.showerror("Not Found", str(payload))
+                self._status_msg("✗  Search failed.")
+            else:
+                messagebox.showerror("Error", f"Could not fetch data.\n\n{payload}")
+                self._status_msg("✗  Network error.")
+        else:
+            loc_str, hours, coordinates = payload
             self.lbl_loc["text"] = loc_str
             self.last_city = loc_str
             self.entry.delete(0, tk.END)
             self.entry.insert(0, loc_str)
+            # Resolve model key from current combobox selection
+            _sel = self.model_var.get()
+            _mk = None
+            for _k, _n in AVAILABLE_MODELS:
+                if _n == _sel:
+                    _mk = _k
+                    break
+            self.lbl_model_link.configure(
+                text=f"🌐 {OPEN_METEO_URL} (Model: {model_display_name(_mk)})"
+            )
             self._populate(hours)
             self._add_to_history(loc_str)
             self._status_msg(
                 f"✓  {len(hours)} hours loaded for {loc_str} "
                 f"({format_coordinates(*coordinates)})"
             )
-        except ValueError as exc:
-            messagebox.showerror("Not Found", str(exc))
-            self._status_msg("✗  Search failed.")
-        except Exception as exc:
-            messagebox.showerror("Error", f"Could not fetch data.\n\n{exc}")
-            self._status_msg("✗  Network error.")
 
     # -- history ----------------------------------------------------------
     def _add_to_history(self, city):
@@ -549,46 +644,94 @@ class EasyWeatherApp:
 
     # -- table ------------------------------------------------------------
     def _scroll_table_x(self, *args):
-        self.tree.xview(*args)
+        """Horizontal scroll only affects the right (time) tree."""
+        self.right_tree.xview(*args)
         self._schedule_results_redraw()
 
+    def _sync_scroll_y(self, *args):
+        """Shared vertical scrollbar callback — drives both trees."""
+        self.tree.yview(*args)
+        self.right_tree.yview(*args)
+        self._schedule_results_redraw()
 
     def _sync_results_x(self, scrollbar, first, last):
         scrollbar.set(first, last)
         self._schedule_results_redraw()
 
     def _sync_results_y(self, scrollbar, first, last):
+        """Right tree yscroll — pushes to left tree + scrollbar."""
+        self.tree.yview_moveto(float(first))
         scrollbar.set(first, last)
         self._schedule_results_redraw()
 
     def _schedule_results_redraw(self, _event=None):
         if not self._results_redraw_pending:
             self._results_redraw_pending = True
-            self.root.after(0, self._draw_results)
+            self.root.after(0, self._draw_left_results)
+            self.root.after(0, self._draw_right_results)
 
-    def _draw_results(self):
+    # -- left canvas (frozen param column) --------------------------------
+    def _draw_left_results(self):
+        """Draw the frozen parameter-name column on the left canvas."""
         self._results_redraw_pending = False
         rows = [(item, self.tree.bbox(item)) for item in self.tree.get_children()]
         rows = [(item, bbox) for item, bbox in rows if bbox]
         if not rows:
-            self.results.place_forget()
+            self.left_results.place_forget()
             return
 
         top = rows[0][1][1]
         width = self.tree.winfo_width() - 2
         height = self.tree.winfo_height() - top - 1
         if width <= 0 or height <= 0:
+            self.left_results.place_forget()
+            return
+
+        self.left_results.place(x=1, y=top, width=width, height=height)
+        self.left_results.delete("all")
+        selected = set(self.tree.selection())
+        for item, bbox in rows:
+            y = bbox[1] - top
+            cell = self.tree.bbox(item, "param")
+            if not cell:
+                continue
+            x = cell[0] - 1
+            cell_width, cell_height = cell[2], cell[3]
+            background = ACCENT if item in selected else CELL_BG
+            self.left_results.create_rectangle(
+                x, y, x + cell_width, y + cell_height,
+                fill=background, outline=background)
+            value = self.tree.set(item, "param")
+            while value and self.results_font.measure(value) > cell_width - 8:
+                value = value[:-1]
+            self.left_results.create_text(
+                x + 4, y + cell_height / 2, text=value, anchor="w",
+                fill=WHITE, font=self.results_font)
+
+    # -- right canvas (scrollable time columns) ---------------------------
+    def _draw_right_results(self):
+        """Draw the scrollable time-value columns on the right canvas."""
+        rows = [(item, self.right_tree.bbox(item)) for item in self.right_tree.get_children()]
+        rows = [(item, bbox) for item, bbox in rows if bbox]
+        if not rows:
+            self.results.place_forget()
+            return
+
+        top = rows[0][1][1]
+        width = self.right_tree.winfo_width() - 2
+        height = self.right_tree.winfo_height() - top - 1
+        if width <= 0 or height <= 0:
             self.results.place_forget()
             return
 
         self.results.place(x=1, y=top, width=width, height=height)
         self.results.delete("all")
-        selected = set(self.tree.selection())
-        columns = self.tree["columns"]
+        selected = set(self.right_tree.selection())
+        columns = self.right_tree["columns"]
         for item, bbox in rows:
             y = bbox[1] - top
             for index, column in enumerate(columns):
-                cell = self.tree.bbox(item, column)
+                cell = self.right_tree.bbox(item, column)
                 if not cell:
                     continue
                 x = cell[0] - 1
@@ -596,49 +739,66 @@ class EasyWeatherApp:
                 if x + cell_width <= 0 or x >= width:
                     continue
                 background = ACCENT if item in selected else (
-                    CELL_ALT_BG if index > 0 and index % 2 == 0 else CELL_BG)
+                    CELL_ALT_BG if index % 2 == 0 else CELL_BG)
                 self.results.create_rectangle(
                     x, y, x + cell_width, y + cell_height,
                     fill=background, outline=background)
-                value = self.tree.set(item, column)
+                value = self.right_tree.set(item, column)
                 while value and self.results_font.measure(value) > cell_width - 8:
                     value = value[:-1]
-                anchor = "w" if index == 0 else "center"
-                text_x = x + 4 if index == 0 else x + cell_width / 2
+                text_x = x + cell_width / 2
                 self.results.create_text(
-                    text_x, y + cell_height / 2, text=value, anchor=anchor,
+                    text_x, y + cell_height / 2, text=value, anchor="center",
                     fill=WHITE, font=self.results_font)
 
+    # -- selection sync between trees -------------------------------------
+    def _on_left_select(self, _event=None):
+        """Sync left-tree selection to right tree."""
+        for item in self.tree.selection():
+            self.right_tree.selection_add(item)
+        for item in set(self.right_tree.selection()) - set(self.tree.selection()):
+            self.right_tree.selection_remove(item)
+        self._schedule_results_redraw()
+
+    def _on_right_select(self, _event=None):
+        """Sync right-tree selection to left tree."""
+        for item in self.right_tree.selection():
+            self.tree.selection_add(item)
+        for item in set(self.tree.selection()) - set(self.right_tree.selection()):
+            self.tree.selection_remove(item)
+        self._schedule_results_redraw()
+
+    # -- canvas mouse forwarding ------------------------------------------
     def _results_press(self, event):
-        self.tree.focus_set()
+        self.right_tree.focus_set()
         x = event.x + self.results.winfo_x()
         y = event.y + self.results.winfo_y()
-        item = self.tree.identify_row(y)
+        item = self.right_tree.identify_row(y)
         if item and event.state & 1:
-            rows = self.tree.get_children()
-            anchor = self.tree.focus() or item
+            rows = self.right_tree.get_children()
+            anchor = self.right_tree.focus() or item
             start, end = sorted((rows.index(anchor), rows.index(item)))
-            self.tree.selection_set(rows[start:end + 1])
+            self.right_tree.selection_set(rows[start:end + 1])
         elif item and event.state & 4:
-            if item in self.tree.selection():
-                self.tree.selection_remove(item)
+            if item in self.right_tree.selection():
+                self.right_tree.selection_remove(item)
             else:
-                self.tree.selection_add(item)
-            self.tree.focus(item)
+                self.right_tree.selection_add(item)
+            self.right_tree.focus(item)
         else:
             # Calling Tk's handler directly preserves canvas double-click detection.
-            self.tree.tk.call("ttk::treeview::Press", self.tree, x, y)
+            self.right_tree.tk.call("ttk::treeview::Press", self.right_tree, x, y)
         self._schedule_results_redraw()
 
     def _results_motion(self, event):
-        self.tree.tk.call("ttk::treeview::Drag", self.tree,
-                          event.x + self.results.winfo_x(),
-                          event.y + self.results.winfo_y())
+        self.right_tree.tk.call("ttk::treeview::Drag", self.right_tree,
+                                event.x + self.results.winfo_x(),
+                                event.y + self.results.winfo_y())
 
     def _results_release(self, event):
-        self.tree.tk.call("ttk::treeview::Release", self.tree,
-                          event.x + self.results.winfo_x(),
-                          event.y + self.results.winfo_y())
+        self.right_tree.tk.call("ttk::treeview::Release", self.right_tree,
+                                event.x + self.results.winfo_x(),
+                                event.y + self.results.winfo_y())
         self._schedule_results_redraw()
 
     def _results_double_click(self, event):
@@ -654,77 +814,85 @@ class EasyWeatherApp:
         else:
             units = -max(1, abs(event.delta) // 120) * (1 if event.delta > 0 else -1)
         self.tree.yview_scroll(units, "units")
+        self.right_tree.yview_scroll(units, "units")
         self._schedule_results_redraw()
         return "break"
 
     def _populate(self, hours):
-        """Populate the treeview with transposed data (params as rows)."""
+        """Populate both treeviews with transposed data (params as rows)."""
         n_cols = len(hours)
 
-        # Remove existing rows
+        # -- Clear existing rows from both trees --
         for i in self.tree.get_children():
             self.tree.delete(i)
+        for i in self.right_tree.get_children():
+            self.right_tree.delete(i)
 
-        # Setting "columns" replaces the previous column set
-        all_cols = ["param"] + [f"t{i}" for i in range(n_cols)]
-        self.tree["columns"] = all_cols
-
-        self.tree.heading("param", text="")
-        self.tree.column("param", width=140, minwidth=110, anchor="w",
-                         stretch=False)
+        # -- Configure right-tree columns (time data) --
+        time_cols = [f"t{i}" for i in range(n_cols)]
+        self.right_tree["columns"] = time_cols
 
         header_dates = [fmt_header_date(hour["time"]) for hour in hours]
         for idx, (weekday, date) in enumerate(header_dates):
             col_id = f"t{idx}"
-            self.tree.column(col_id, width=72, minwidth=55, anchor="center",
-                             stretch=False)
-            self.tree.heading(col_id, text=weekday)
+            self.right_tree.column(col_id, width=72, minwidth=55, anchor="center",
+                                   stretch=False)
+            self.right_tree.heading(col_id, text=weekday)
 
+        # -- Insert rows into both trees (same item IDs) --
         date_values = [date for _, date in header_dates]
-        self.tree.insert("", "end", values=["📅 Day"] + date_values)
+        self.tree.insert("", "end", iid="row_day", values=["📅 Day"])
+        self.right_tree.insert("", "end", iid="row_day", values=date_values)
 
         for label, key, unit, vtype in PARAMS:
-            values = []
+            param_val = [label]
+            time_vals = []
             for h in hours:
                 raw = h.get(key)
                 if raw is None:
-                    values.append("-")
+                    time_vals.append("-")
                 elif key == "wind_dir":
-                    values.append(f"{wind_arrow(raw)} {wind_cardinal(raw)}")
+                    time_vals.append(f"{wind_arrow(raw)} {wind_cardinal(raw)}")
                 elif vtype == "number":
-                    values.append(f"{raw:g}")
+                    time_vals.append(f"{raw:g}")
                 elif vtype == "time":
-                    values.append(datetime.fromisoformat(raw).strftime("%H:%M"))
+                    time_vals.append(datetime.fromisoformat(raw).strftime("%H:%M"))
                 else:
-                    values.append(str(raw))
-            self.tree.insert("", "end", values=[label] + values)
+                    time_vals.append(str(raw))
+
+            iid = f"row_{key}"
+            self.tree.insert("", "end", iid=iid, values=param_val)
+            self.right_tree.insert("", "end", iid=iid, values=time_vals)
 
         self._schedule_results_redraw()
 
     # -- detail dialog ----------------------------------------------------
     def on_double_click(self, event):
-        if self.tree.identify_region(event.x, event.y) not in ("cell", "heading"):
+        if self.right_tree.identify_region(event.x, event.y) not in ("cell", "heading"):
             return
         # identify_column returns display columns as "#1", "#2", ...
-        # "#1" is the Parameter column; "#2" is the first time column (t0).
+        # The right tree only has time columns, so #1 is t0.
         try:
-            display_idx = int(self.tree.identify_column(event.x).lstrip("#"))
+            display_idx = int(self.right_tree.identify_column(event.x).lstrip("#"))
         except ValueError:
             return
-        if display_idx <= 1:
+        if display_idx < 1:
             return
-        self._show_detail(display_idx - 2)
+        self._show_detail(display_idx - 1)
 
     def _show_detail(self, idx):
         """Show a detail dialog for the selected time column."""
         cid = f"t{idx}"
-        if cid not in self.tree["columns"]:
+        if cid not in self.right_tree["columns"]:
             messagebox.showwarning("Warning", "No data available for this column.")
             return
 
         items = []
-        for rid in self.tree.get_children():
-            items.append((self.tree.set(rid, "param"), self.tree.set(rid, cid)))
+        left_children = list(self.tree.get_children())
+        right_children = list(self.right_tree.get_children())
+        for i, rid in enumerate(right_children):
+            param_label = self.tree.set(left_children[i], "param") if i < len(left_children) else ""
+            items.append((param_label, self.right_tree.set(rid, cid)))
 
         if not items:
             return
@@ -768,6 +936,8 @@ class EasyWeatherApp:
     # -- lifecycle --------------------------------------------------------
     def _on_close(self):
         """Persist the last searched city, then ALWAYS close the window."""
+        # Bump request id so any late result is treated as stale
+        self._request_id += 1
         try:
             self._persist()
         finally:
@@ -790,7 +960,6 @@ class EasyWeatherApp:
 def main():
     root = tk.Tk()
     app = EasyWeatherApp(root)
-    app._load_persisted_city()
 
     # Centre window using the configured size (winfo_width is unreliable
     # before the window is first mapped)
@@ -800,6 +969,9 @@ def main():
     x = max((sw - w) // 2, 0)
     y = max((sh - h) // 2, 0)
     root.geometry(f"{w}x{h}+{x}+{y}")
+
+    # Start the search after the window is on screen
+    root.after(100, app._load_persisted_city)
 
     root.mainloop()
 

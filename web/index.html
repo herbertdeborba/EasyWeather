@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EasyWeather</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="app-header">
+    <h1>EasyWeather</h1>
+    <span class="location-label" id="locationLabel"></span>
+  </header>
+
+  <!-- Search controls -->
+  <section class="search-row">
+    <input type="text" id="cityInput" placeholder="City name…" autocomplete="off" />
+    <button id="searchBtn" disabled>Search</button>
+    <select id="modelSelect">
+      <option value="best_match">Best Match</option>
+      <option value="ecmwf_ifs025">ECMWF IFS 0.25°</option>
+      <option value="ecmwf_ifs">ECMWF IFS HRES 9km</option>
+      <option value="gfs_global">NOAA GFS Global</option>
+      <option value="dwd_icon_seamless">DWD ICON Seamless</option>
+    </select>
+  </section>
+
+  <!-- History chips -->
+  <section class="history-bar" id="historyBar"></section>
+
+  <!-- Loading indicator -->
+  <div class="loading" id="loading" style="display:none">Loading forecast…</div>
+
+  <!-- Error message -->
+  <div class="error-msg" id="errorMsg" style="display:none"></div>
+
+  <!-- Main content: table view (desktop) / cards view (mobile) -->
+  <main id="tableView" class="table-container" style="display:none">
+    <div class="table-wrapper">
+      <table id="forecastTable">
+        <thead>
+          <tr id="headerRow"></tr>
+        </thead>
+        <tbody id="bodyRows"></tbody>
+      </table>
+    </div>
+  </main>
+
+  <!-- Cards view (mobile only) -->
+  <main id="cardsView" class="cards-container" style="display:none">
+    <div id="cardsList"></div>
+  </main>
+
+  <!-- Detail modal overlay -->
+  <div class="modal-overlay" id="modalOverlay" style="display:none">
+    <div class="modal-content" id="modalContent">
+      <button class="modal-close" id="modalClose">&times;</button>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Status bar -->
+  <footer class="status-bar">
+    <span id="statusMsg">Ready</span>
+    <a href="https://open-meteo.com" target="_blank" rel="noopener" id="modelLink"></a>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
