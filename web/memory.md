@@ -118,8 +118,9 @@ Dark/sober theme matching the desktop app:
 - WHITE = `#ffffff` (primary text)
 
 ## Key Behaviors
-- Entry box is updated to the resolved location name on successful search
+- Entry box is updated on success with the full location string built as `name, admin1, country` (e.g. "Florianópolis, Santa Catarina, Brazil"), matching the desktop app
 - Model label in status bar updates only on success
+- Status message shows hours loaded, full location string, and coordinates, e.g. `120 hours loaded. Florianópolis, Santa Catarina, Brazil (27.5967° S, 48.5492° W)` (`formatCoordinates` mirrors desktop format)
 - Startup automatically searches for the last city or defaults to "Florianópolis"
 - History chips are clickable and trigger a new search with that city
 - Clear history button resets the history array but preserves current city/model

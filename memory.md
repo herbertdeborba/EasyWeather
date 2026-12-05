@@ -92,7 +92,7 @@ Dark/sober theme using custom ttk.Style("clam"):
 - ACCENT = `#8A8A8A`
 
 ## Key Behaviors
-- Entry box is updated to the resolved location name on successful search.
+- Entry box is updated on success with the full location string built as `name, admin1, country` (e.g. "Florianópolis, Santa Catarina, Brazil"), matching the web app.
 - Model label in status bar is only updated on success (not before fetch).
 - Startup search is deferred via `root.after(100, ...)` so the window appears immediately.
 - Closing during fetch bumps request_id so late results are treated as stale.

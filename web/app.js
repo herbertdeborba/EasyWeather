@@ -38,6 +38,13 @@ const AVAILABLE_MODELS = [
   ["dwd_icon_seamless", "DWD ICON Seamless"],
 ];
 
+// Same format as the desktop app's format_coordinates(): "27.5954° S, 48.5480° W"
+function formatCoordinates(latitude, longitude) {
+  const latDir = latitude >= 0 ? "N" : "S";
+  const lonDir = longitude >= 0 ? "E" : "W";
+  return `${Math.abs(latitude).toFixed(4)}\u00B0 ${latDir}, ${Math.abs(longitude).toFixed(4)}\u00B0 ${lonDir}`;
+}
+
 const DEFAULT_CITY = "Florianópolis";
 const MAX_HISTORY = 8;
 
@@ -367,12 +374,13 @@ async function doSearch(cityName) {
     const raw = await fetchForecast(geo.latitude, geo.longitude, modelKey);
     if (signal.aborted) return;
 
-    const data = transformData(raw, `${geo.name}, ${geo.admin1 || ""} ${geo.country || ""}`.replace(/  +$/, "").trim());
+    const locationStr = [geo.name, geo.admin1, geo.country].filter(Boolean).join(", ");
+    const data = transformData(raw, locationStr);
     forecastData = data;
 
     // Update state
     locationLbl.textContent = data.locationStr;
-    cityInput.value = geo.name;
+    cityInput.value = data.locationStr;
 
     const saved = loadState();
     const prevHistory = saved.history || [];
@@ -385,7 +393,7 @@ async function doSearch(cityName) {
     modelLink.textContent = `Powered by Open-Meteo (${modelName})`;
     modelLink.href = OPEN_METEO_URL;
 
-    statusMsg.textContent = `${HOURS_SHOW} hours loaded`;
+    statusMsg.textContent = `${HOURS_SHOW} hours loaded. ${data.locationStr} (${formatCoordinates(geo.latitude, geo.longitude)})`;
     loadingEl.style.display = "none";
     render();
 

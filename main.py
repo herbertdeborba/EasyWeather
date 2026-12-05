@@ -166,7 +166,7 @@ def fetch_forecast(city, model=None):
     loc = geo["results"][0]
     lat, lon = loc["latitude"], loc["longitude"]
     tz = loc.get("timezone", "UTC")
-    loc_str = f"{loc['name']}, {loc.get('country', '')}"
+    loc_str = ", ".join(p for p in (loc["name"], loc.get("admin1"), loc.get("country")) if p)
 
     qs = "&".join(f"hourly={p}" for p in HOURLY_FIELDS)
     model_part = f"&models={model}" if model else ""
