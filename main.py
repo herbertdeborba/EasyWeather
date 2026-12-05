@@ -35,6 +35,15 @@ FORECAST_URL  = "https://api.open-meteo.com/v1/forecast"
 
 HOURS_SHOW = 120          # 5 days of hourly data
 
+# Single source of truth for Open-Meteo hourly fields requested
+HOURLY_FIELDS = [
+    "temperature_2m", "apparent_temperature",
+    "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
+    "relative_humidity_2m",
+    "precipitation", "cloud_cover",
+    "visibility", "surface_pressure",
+]
+
 PARAMS = [
     ("⏱ Time",           "time",         "",     "time"),
     ("💨 Wind (km/h)",    "wind_speed",   "km/h", "number"),
@@ -58,6 +67,7 @@ AVAILABLE_MODELS = [
     ("ecmwf_ifs025", "ECMWF IFS 0.25°"),
     ("ecmwf_ifs",  "ECMWF IFS HRES 9km"),
     ("gfs_global",   "NOAA GFS Global"),
+    ("ncep_gfs_seamless",  "NCEP GFS Seamless"),
     ("dwd_icon_seamless",  "DWD ICON Seamless"),
 ]
 DEFAULT_MODEL = AVAILABLE_MODELS[0][0]
@@ -158,14 +168,7 @@ def fetch_forecast(city, model=None):
     tz = loc.get("timezone", "UTC")
     loc_str = f"{loc['name']}, {loc.get('country', '')}"
 
-    params_list = [
-        "temperature_2m", "apparent_temperature",
-        "wind_speed_10m", "wind_direction_10m", "wind_gusts_10m",
-        "relative_humidity_2m",
-        "precipitation", "cloud_cover",
-        "visibility", "surface_pressure",
-    ]
-    qs = "&".join(f"hourly={p}" for p in params_list)
+    qs = "&".join(f"hourly={p}" for p in HOURLY_FIELDS)
     model_part = f"&models={model}" if model else ""
     fc_url = (
         f"{FORECAST_URL}?latitude={lat}&longitude={lon}"
@@ -215,10 +218,11 @@ def format_coordinates(latitude, longitude):
 
 
 def wind_arrow(deg):
-    """Return a unicode arrow showing where the wind is blowing.
+    """Return a unicode arrow for where the wind is blowing TOWARD.
 
-    Open-Meteo reports wind_from_direction (where it comes from),
-    so add 180° to show where it's going.
+    Open-Meteo's wind_direction_10m is the "from" direction; the arrow is
+    inverted (+180°) so it points to the destination cardinal the wind
+    flows to (e.g. NW 304° -> arrow ↙, i.e. toward SW).
     """
     if deg is None:
         return "·"
@@ -852,7 +856,7 @@ class EasyWeatherApp:
                 if raw is None:
                     time_vals.append("-")
                 elif key == "wind_dir":
-                    time_vals.append(f"{wind_arrow(raw)} {wind_cardinal(raw)}")
+                    time_vals.append(f"{wind_arrow(raw)} {wind_cardinal(raw)} {round(raw)}°")
                 elif vtype == "number":
                     time_vals.append(f"{raw:g}")
                 elif vtype == "time":

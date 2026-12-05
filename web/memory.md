@@ -27,6 +27,9 @@ Single-page app with zero dependencies. No build step, no frameworks. Runs both 
   - Returns up to 120 hourly data points across all fields
 
 ### API field names (must match exactly)
+Defined once as the `HOURLY_FIELDS` constant in `app.js` (single source of truth):
+`fetchForecast` builds the `hourly=` query string via `HOURLY_FIELDS.join(",")`,
+and `transformData` iterates the same array for numeric keys.
 ```
 temperature_2m, weather_code, wind_speed_10m, wind_direction_10m,
 wind_gusts_10m, apparent_temperature, relative_humidity_2m,
@@ -39,6 +42,7 @@ precipitation, cloud_cover, visibility, surface_pressure
 - `ecmwf_ifs025` — ECMWF IFS 0.25°
 - `ecmwf_ifs` — ECMWF IFS HRES 9km
 - `gfs_global` — NOAA GFS Global
+- `ncep_gfs_seamless` — NCEP GFS Seamless
 - `dwd_icon_seamless` — DWD ICON Seamless
 
 ### PARAMS array (display order)
@@ -100,7 +104,7 @@ Double-clicking any data cell (desktop) opens a modal overlay showing:
 - Closed via close button, clicking outside, or pressing Escape key
 
 ## Compass Direction
-16-point compass (N, NNE, NE, ENE, E, ESE, SE, SSE, S, SSW, SW, WSW, W, WNW, NW, NNW) at 22.5° intervals. Open-Meteo reports "from" direction; arrow shows where wind is going (180° added to the reported direction).
+16-point compass (N, NNE, NE, ENE, E, ESE, SE, SSE, S, SSW, SW, WSW, W, WNW, NW, NNW) at 22.5° intervals. Open-Meteo reports the "from" direction in degrees; the cardinal label maps that raw value directly (`Math.round(deg/22.5) % 16`) with no inversion. `windGlyph(deg)` returns an 8-point unicode arrow (ARROWS constant) **inverted +180°** so it points to where the wind blows TOWARD (`ARROWS[Math.round(((deg+180)%360)/45) % 8]`) — same rule as the desktop app's `wind_arrow`. The Dir row format via `fmtCompass` is `"{glyph} {cardinal} {degrees}°"` (e.g. "↘ NW 304°"), used by table, cards, and detail modal.
 
 ## Color Palette
 Dark/sober theme matching the desktop app:
@@ -120,10 +124,11 @@ Dark/sober theme matching the desktop app:
 - History chips are clickable and trigger a new search with that city
 - Clear history button resets the history array but preserves current city/model
 
-## Current State (as of 2026-12-04)
+## Current State (as of 2026-12-05)
 - All API calls working correctly with proper parameter names (`name=`, `timezone=auto`)
 - Geocoding and forecast endpoints tested and verified
 - Responsive layout switches at 768px breakpoint
 - localStorage persistence working for city, history, and model selection
 - Defensive defaults added for `.filter()` calls on potentially undefined history arrays
+- 2026-12-05: Dir rows now include an inverted unicode arrow glyph (flow direction), matching the desktop app: `windGlyph()` + updated `fmtCompass`.
 - No known bugs or pending tasks

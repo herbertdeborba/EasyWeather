@@ -7,9 +7,10 @@ Single-file Tkinter desktop weather app (`main.py`, ~980 lines) that fetches hou
 - `C:\Users\herbe\OneDrive\Dev\EasyWeather\main.py` — everything is in this single file
 
 ## Data Layer
+- **`HOURLY_FIELDS`** — module-level constant listing all Open-Meteo hourly field names requested by the app. `fetch_forecast` builds the `hourly=` query string from it, making it the single source of truth for the API field list (mirrors the web app's `HOURLY_FIELDS`). When changing fetched fields, update this constant (and the hour-dict mapping in `fetch_forecast` if needed).
 - **`fetch_forecast(city, model)`** — geocodes the city name, then fetches 5 days of hourly data. Returns `(location_string, hours_list, (lat, lon))` or raises.
 - **`_json_get(url)`** — simple urllib-based JSON GET with 15s timeout.
-- **Models** — 5 selectable models: Best Match, ECMWF IFS 0.25°, ECMWF IFS HRES 9km, NOAA GFS, DWD ICON Seamless.
+- **Models** — 6 selectable models (matches web app): Best Match, ECMWF IFS 0.25°, ECMWF IFS HRES 9km, NOAA GFS Global, NCEP GFS Seamless, DWD ICON Seamless.
 
 ## Persistence
 - `city_history.json` — stored relative to `__file__`. Saves: `last_search` (resolved city name), history list (up to 8), and model key.
@@ -78,8 +79,10 @@ The results table uses **two side-by-side Treeviews** to implement a frozen firs
 - `_results_wheel()` — on right canvas, scrolls **both** trees vertically (horizontal scroll is handled by scrollbar only).
 
 ## Wind Display
-- 16-point compass (N, NNE, NE, …, NNW) at 22.5° intervals.
-- Arrow shows where wind is going (180° added to the "from" direction reported by Open-Meteo).
+- Open-Meteo reports `wind_direction_10m` as the "from" direction (where the wind comes FROM). The cardinal/degrees text shows this raw direction directly; only the arrow glyph is inverted to show flow direction (2026-12-05).
+- **`wind_cardinal(deg)`** — 16-point compass (N, NNE, NE, …, NNW) via `points[round(deg / 22.5) % 16]`. Bands are 22.5° wide, centered on multiples of 22.5° (N = 348.75°–11.25°).
+- **`wind_arrow(deg)`** — 8-point unicode arrows via `arrows[round(((deg + 180) % 360) / 45) % 8]`. As of 2026-12-05 the arrow is **inverted (+180°)** so it points to where the wind blows TOWARD (flow direction), NOT the "from" direction. Cardinal and degrees still show the raw "from" values. Note: this now diverges from the web app if the web app was left un-inverted.
+- **Dir row format**: `"{arrow} {cardinal} {degrees}°"` (e.g., `↖ NW 304°`) — includes the raw fetched degrees, matching the web app's `fmtCompass`.
 
 ## Color Palette
 Dark/sober theme using custom ttk.Style("clam"):
@@ -95,6 +98,13 @@ Dark/sober theme using custom ttk.Style("clam"):
 - Closing during fetch bumps request_id so late results are treated as stale.
 - Daemon threads ensure clean exit.
 
-## Current State (as of 2025-01-03)
+## Current State (as of 2026-12-05)
 - Frozen column feature is **fully implemented and working**. Scrollbars are properly aligned inside `right_frame`. Vertical scroll syncs between both trees. Horizontal scrollbar spans the full width under time columns.
-- No known bugs or pending tasks.
+- 2026-12-05 enhancements (kept in sync with web app):
+  - Module-level `HOURLY_FIELDS` constant is now the single source of truth for the requested Open-Meteo hourly fields.
+  - Wind direction displays map the raw "from" direction for the cardinal/degrees text; 304° shows NW.
+  - `wind_arrow` now applies a +180° inversion (arrow = flow direction, e.g. 304° from NW shows ↘ toward SE). This reverses the earlier same-day removal of the inversion; requested by user because they want the arrow to indicate where wind goes, not where it comes from.
+  - Web app synced same day: `web/app.js` gained `windGlyph()` (inverted +180° arrow) and `fmtCompass` now renders `"{glyph} {cardinal} {degrees}°"`, matching the desktop app.
+  - Dir row includes the raw fetched degrees text (e.g., `↘ NW 304°` — arrow inverted, cardinal/degrees raw "from").
+- 2026-12-05: Added `ncep_gfs_seamless` ("NCEP GFS Seamless") to `AVAILABLE_MODELS` in `main.py` so the desktop model list matches the web app (6 models, same order).
+- Known issue: `test_main.py` has 3 failing tests referencing a `weekday_header` two-level header widget that does not exist in `main.py` (pre-existing failure, unrelated to the above).

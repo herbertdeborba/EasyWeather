@@ -8,6 +8,12 @@ const FORECAST_URL  = "https://api.open-meteo.com/v1/forecast";
 const OPEN_METEO_URL = "https://open-meteo.com";
 const HOURS_SHOW = 120;
 
+// Single source of truth for Open-Meteo hourly fields requested and processed
+const HOURLY_FIELDS = ["temperature_2m", "weather_code", "wind_speed_10m",
+                       "wind_direction_10m", "wind_gusts_10m", "apparent_temperature",
+                       "relative_humidity_2m", "precipitation", "cloud_cover",
+                       "visibility", "surface_pressure"];
+
 // Display label, data key (matches API field), unit suffix, type
 const PARAMS = [
   ["⏱ Time",           "time",                "",    "time"],
@@ -28,6 +34,7 @@ const AVAILABLE_MODELS = [
   ["ecmwf_ifs025",      "ECMWF IFS 0.25°"],
   ["ecmwf_ifs",         "ECMWF IFS HRES 9km"],
   ["gfs_global",        "NOAA GFS Global"],
+  ["ncep_gfs_seamless", "NCEP GFS Seamless"],
   ["dwd_icon_seamless", "DWD ICON Seamless"],
 ];
 
@@ -92,9 +99,22 @@ function parseLocalTime(isoStr) {
 }
 
 function compassArrow(fromDeg) {
-  // Open-Meteo reports "from" direction; arrow shows where wind is going
-  const toDeg = (fromDeg + 180) % 360;
-  return COMPASS[Math.round(toDeg / 22.5) % 16];
+  // Map the raw "from" direction directly to its 16-point cardinal.
+  // Each band is 22.5° wide, centered on multiples of 22.5° (N=0°).
+  return COMPASS[Math.round(fromDeg / 22.5) % 16];
+}
+
+// Unicode arrow pointing to where the wind blows TOWARD (flow direction).
+// Open-Meteo's wind_direction_10m is the "from" direction, so the glyph is
+// inverted (+180°) — same rule as the desktop app's wind_arrow().
+const ARROWS = ["↑","↗","→","↘","↓","↙","←","↖"];
+function windGlyph(fromDeg) {
+  return ARROWS[Math.round((((fromDeg + 180) % 360)) / 45) % 8];
+}
+
+// Arrow + cardinal + raw fetched degrees (e.g. "↘ NW 304°")
+function fmtCompass(fromDeg) {
+  return `${windGlyph(fromDeg)} ${compassArrow(fromDeg)} ${Math.round(fromDeg)}\u00B0`;
 }
 
 // Format a Date for column headers: "Mon 6/12 06:00"
@@ -127,7 +147,7 @@ async function geocode(city) {
 async function fetchForecast(lat, lon, modelKey) {
   const params = new URLSearchParams({
     latitude: lat, longitude: lon,
-    hourly: "temperature_2m,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,apparent_temperature,relative_humidity_2m,precipitation,cloud_cover,visibility,surface_pressure",
+    hourly: HOURLY_FIELDS.join(","),
     forecast_days: 5,
     timezone: "auto",
   });
@@ -146,10 +166,7 @@ async function fetchForecast(lat, lon, modelKey) {
 function transformData(raw, locationStr) {
   const h = raw.hourly;
   const timeSlice = h.time.slice(0, HOURS_SHOW);
-  const numKeys = ["temperature_2m","weather_code","wind_speed_10m",
-                   "wind_direction_10m","wind_gusts_10m","apparent_temperature",
-                   "relative_humidity_2m","precipitation",
-                   "cloud_cover","visibility","surface_pressure"];
+  const numKeys = HOURLY_FIELDS;
 
   const hours = timeSlice.map((t, i) => {
     const row = { time: t };
@@ -199,7 +216,7 @@ function renderTable() {
       if (type === "time") {
         val = fmtTimeRow(h.time);
       } else if (type === "compass") {
-        val = h[key] != null ? compassArrow(h[key]) : "";
+        val = h[key] != null ? fmtCompass(h[key]) : "";
       } else {
         const raw = h[key];
         val = raw != null ? (Number.isInteger(raw) ? raw : parseFloat(raw).toFixed(1)) : "—";
@@ -247,7 +264,7 @@ function renderCards() {
 
       let val;
       if (type === "compass") {
-        val = h[key] != null ? compassArrow(h[key]) : "";
+        val = h[key] != null ? fmtCompass(h[key]) : "";
       } else {
         const raw = h[key];
         val = raw != null ? (Number.isInteger(raw) ? raw : parseFloat(raw).toFixed(1)) : "—";
@@ -282,7 +299,7 @@ function showDetail(hour, locationStr) {
     let val;
     if (type === "time") continue;
     else if (type === "compass") {
-      val = hour[key] != null ? compassArrow(hour[key]) : "";
+      val = hour[key] != null ? fmtCompass(hour[key]) : "";
     } else {
       const raw = hour[key];
       val = raw != null ? (Number.isInteger(raw) ? raw : parseFloat(raw).toFixed(1)) : "—";

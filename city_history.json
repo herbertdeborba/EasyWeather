@@ -5,5 +5,5 @@
     "Tubarão, Brazil",
     "Brasília, Brazil"
   ],
-  "model": "gfs_global"
+  "model": "ncep_gfs_seamless"
 }
