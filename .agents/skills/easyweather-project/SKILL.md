@@ -26,5 +26,19 @@ Before non-trivial changes, read `memory.md` (root) and `web/memory.md`. **After
 - Geocoding: `https://geocoding-api.open-meteo.com/v1/search?name={city}&count=1` (param is `name=`, not `q=`)
 - Forecast: `https://api.open-meteo.com/v1/forecast?...&forecast_days=5&timezone=auto` (timezone value is `auto`, not `local`)
 
+## Deployment (`deploy.sh`)
+Web app deploys to a Linux server via `deploy.sh` (repo root; run from Git Bash on Windows — no rsync, uses `tar` piped over SSH for a delete-aware sync).
+- Modes: `./deploy.sh` (sync `web/` → `/var/www/html/ew`, `docker restart webserver`, health check), `--check` (SSH + container status), `--restart` (container only).
+- Env overrides: `SSH_HOST` (default `easyweather` alias in `~/.ssh/config`), `REMOTE_DIR` (`/var/www/html/ew`), `CONTAINER` (`webserver`), `HEALTH_URL` (defaults to production `https://photos.hevdev.com/ew/`; curl-checked after restart).
+- Production URL: https://photos.hevdev.com/ew/
+- Prereqs: SSH key auth set up; the `webserver` container must bind-mount `/var/www/html/ew`.
+- Keep this section and the `memory.md` Deployment section in sync if the procedure changes.
+
+## Git workflow
+Remote `origin` = https://github.com/herbertdeborba/EasyWeather.git, branch `main` tracks `origin/main`.
+- **Session start**: run `git pull --ff-only` before making changes. If it fails due to local modifications, tell the user rather than stashing/rebasing unasked.
+- **When the user asks to commit**: `git add` only the files relevant to the change (no blind `git add -A`), commit with a short imperative message in the style of existing history, then `git push` only when push was also requested.
+- Never force-push, never revert uncommitted changes that weren't ours.
+
 ## Known pre-existing issue
 `test_main.py` has 3 failing tests referencing a nonexistent `weekday_header` widget — unrelated to most changes; don't assume your edit caused them.

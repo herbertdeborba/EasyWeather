@@ -108,3 +108,9 @@ Dark/sober theme using custom ttk.Style("clam"):
   - Dir row includes the raw fetched degrees text (e.g., `↘ NW 304°` — arrow inverted, cardinal/degrees raw "from").
 - 2026-12-05: Added `ncep_gfs_seamless` ("NCEP GFS Seamless") to `AVAILABLE_MODELS` in `main.py` so the desktop model list matches the web app (6 models, same order).
 - Known issue: `test_main.py` has 3 failing tests referencing a `weekday_header` two-level header widget that does not exist in `main.py` (pre-existing failure, unrelated to the above).
+
+## Deployment
+- `deploy.sh` (repo root) deploys the web app to a Linux server over SSH. Run from Git Bash on Windows; no rsync needed — it uses `tar` piped over SSH for a delete-aware sync of `web/` to `/var/www/html/ew`, then `docker restart webserver`.
+- Modes: `./deploy.sh` (full deploy), `./deploy.sh --check` (SSH + container status), `./deploy.sh --restart` (container only).
+- Config via env vars: `SSH_HOST` (default `easyweather`, an alias in `~/.ssh/config`), `REMOTE_DIR` (default `/var/www/html/ew`), `CONTAINER` (default `webserver`), `HEALTH_URL` (defaults to the production URL `https://photos.hevdev.com/ew/`; curl-checked after restart).
+- Prereq: SSH key auth set up (`~/.ssh/id_ed25519` + `easyweather` entry in `~/.ssh/config`). The container must bind-mount `/var/www/html/ew` to serve the synced files.

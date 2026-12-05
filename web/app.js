@@ -87,9 +87,9 @@ function loadState() {
   } catch { return {}; }
 }
 
-function saveState(cityName, locationStr, history, modelKey) {
+function saveState(locationStr, history, modelKey) {
   localStorage.setItem("easyweather_state", JSON.stringify({
-    cityName, lastSearch: locationStr, history, model: modelKey
+    lastSearch: locationStr, history, model: modelKey
   }));
 }
 
@@ -333,9 +333,10 @@ function renderHistory(history) {
     const chip = document.createElement("span");
     chip.className = "history-chip";
     chip.textContent = loc;
-    // Extract just the city name from stored location string
-    const cityName = loc.split(",")[0].trim();
-    chip.addEventListener("click", () => doSearch(cityName));
+    // Search by the full location string, not the short city name: short names
+    // are ambiguous and the geocoder (count=1) can resolve them to a different
+    // city with the same name, creating duplicate history chips.
+    chip.addEventListener("click", () => doSearch(loc));
     historyBar.appendChild(chip);
   }
   if (hist.length > 0) {
@@ -344,7 +345,7 @@ function renderHistory(history) {
     clearBtn.textContent = "Clear";
     clearBtn.addEventListener("click", () => {
       const s = loadState();
-      saveState(s.cityName, s.lastSearch, [], s.model);
+      saveState(s.lastSearch, [], s.model);
       renderHistory([]);
     });
     historyBar.appendChild(clearBtn);
@@ -384,8 +385,8 @@ async function doSearch(cityName) {
 
     const saved = loadState();
     const prevHistory = saved.history || [];
-    const hist = [data.locationStr, ...prevHistory.filter(c => c !== data.locationStr)].slice(0, MAX_HISTORY);
-    saveState(geo.name, data.locationStr, hist, modelKey);
+    const hist = [data.locationStr, ...prevHistory.filter(c => c.toLowerCase() !== data.locationStr.toLowerCase())].slice(0, MAX_HISTORY);
+    saveState(data.locationStr, hist, modelKey);
     renderHistory(hist);
 
     // Update model link in status bar
@@ -430,8 +431,8 @@ cityInput.addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(c
   const saved = loadState();
   if (saved.model) modelSelect.value = saved.model;
   if (saved.history?.length) renderHistory(saved.history);
-  // Use the raw city name for searching, not the full display string
-  const searchCity = saved.cityName || saved.lastSearch?.split(",")[0].trim();
+  // Search by the full location string (old state may still carry a short cityName)
+  const searchCity = saved.lastSearch || saved.cityName;
   if (searchCity) {
     cityInput.value = searchCity;
     doSearch(searchCity);

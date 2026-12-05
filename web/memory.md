@@ -63,12 +63,13 @@ Each entry is `[label, dataKey, unitSuffix, type]`:
 
 ## Persistence
 Uses `localStorage` key `"easyweather_state"` to persist between sessions:
-- `cityName` — raw city name for re-search on startup
-- `lastSearch` — full resolved location string (e.g., "Florianópolis, SC Brazil")
+- `lastSearch` — full resolved location string (e.g., "Florianópolis, Santa Catarina, Brazil")
 - `history` — array of up to 8 recent location strings
 - `model` — selected model key
 
 State is saved after every successful search. On startup, the app restores the last city and automatically performs a search.
+
+**Note (fixed 2026-12):** the short `cityName` field was removed. All searches (history chips, startup restore) use the full location string, matching the desktop app (`main.py` stores `last_city = loc_str`). Searching by short name is ambiguous — the geocoder (`count=1`) can resolve it to a different city with the same name, which created duplicate history chips. History dedupe is case-insensitive (`toLowerCase`), same as desktop. Old saved state with a stale `cityName` is handled via fallback (`saved.lastSearch || saved.cityName`).
 
 ## Request Cancellation
 Uses `AbortController` to cancel stale requests:
